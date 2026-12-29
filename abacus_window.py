@@ -648,6 +648,18 @@ class Rod():
                     self.beads[j].set_fade_level(
                         self.beads[j].get_fade_level() - 1)
 
+    def keyboard_bead(self, dy):
+        """Return the next lower bead that can move in this direction."""
+        start = self._bead_count + self.top_beads
+        beads = self.beads[start:start + self.bot_beads]
+        if dy < 0:
+            candidates = (bead for bead in beads if bead.state < 1)
+        else:
+            candidates = (bead for bead in reversed(beads)
+                          if bead.state == 1 or
+                          (bead.state == 0 and bead.tristate))
+        return next((bead.spr for bead in candidates), None)
+
     def move_bead(self, sprite, dy):
         ''' Move a bead (or beads) up or down a rod. '''
         if self.spr is None:
@@ -770,6 +782,8 @@ class Abacus():
         self.canvas.connect('button-release-event', self._button_release_cb)
         self.canvas.connect('motion-notify-event', self._mouse_move_cb)
         self.canvas.connect('key_press_event', self._keypress_cb)
+        self.canvas.connect('focus-in-event', self._keyboard_focus_cb)
+        self.canvas.connect('focus-out-event', self._keyboard_focus_cb)
         Gdk.Screen.get_default().connect('size-changed', self._configure_cb)
         self.width = Gdk.Screen.width()
         self.height = Gdk.Screen.height() - GRID_CELL_SIZE
@@ -779,6 +793,7 @@ class Abacus():
         self.dragpos = 0
         self.press = None
         self.last = None
+        self._keyboard_rod = None
 
         try:
             locale.setlocale(locale.LC_NUMERIC, '')
@@ -872,6 +887,9 @@ class Abacus():
             _logger.debug('restoring old instance')
             self.mode_dict[abacus][INSTANCE].draw_rods_and_beads()
         self.mode = self.mode_dict[abacus][INSTANCE]
+        self._keyboard_rod = None
+        self.last = None
+        self.canvas.queue_draw()
         self.mode.show()
         self.mode.label(self.generate_label())
 
@@ -881,6 +899,8 @@ class Abacus():
         x, y = list(map(int, event.get_coords()))
         self.press = self.sprites.find_sprite((x, y))
         self.last = self.press
+        self._keyboard_rod = None
+        self.canvas.queue_draw()
         if self.press is not None:
             if self.press.type == 'bead':
                 self.dragpos = y
@@ -939,7 +959,42 @@ class Abacus():
                 self._process_numeric_input(self.last, k)
         elif k == 'r':
             self.mode.reset_abacus()
+        elif k in ('Left', 'Right', 'Up', 'Down'):
+            # Keep modified shortcuts and editing of the number label separate.
+            modifiers = (Gdk.ModifierType.SHIFT_MASK |
+                         Gdk.ModifierType.CONTROL_MASK |
+                         Gdk.ModifierType.MOD1_MASK |
+                         Gdk.ModifierType.SUPER_MASK |
+                         Gdk.ModifierType.META_MASK)
+            if event.state & modifiers:
+                return False
+            if (self.last == self.mode.label_bar and
+                    CURSOR in self.last.labels[0]):
+                return False
+            if self._keyboard_rod is None:
+                self._keyboard_rod = self.mode.num_rods - 1
+            self._keyboard_rod = min(self._keyboard_rod,
+                                     self.mode.num_rods - 1)
+            if k == 'Left':
+                self._keyboard_rod = max(0, self._keyboard_rod - 1)
+            elif k == 'Right':
+                self._keyboard_rod = min(self.mode.num_rods - 1,
+                                         self._keyboard_rod + 1)
+            else:
+                dy = -1 if k == 'Up' else 1
+                rod = self.mode.rods[self._keyboard_rod]
+                sprite = rod.keyboard_bead(dy)
+                if sprite is not None:
+                    self.mode.move_bead(sprite, dy)
+                    self.mode.label(self.generate_label())
+            self.canvas.queue_draw()
+        else:
+            return False
         return True
+
+    def _keyboard_focus_cb(self, area, event):
+        self.canvas.queue_draw()
+        return False
 
     def _process_numeric_input(self, sprite, keyname):
         ''' Make sure numeric input is valid. '''
@@ -997,6 +1052,21 @@ class Abacus():
     # Handle the expose-event by drawing
     def __draw_cb(self, canvas, cr):
         self.sprites.redraw_sprites(cr=cr)
+        if (self._keyboard_rod is not None and canvas.has_focus() and
+                self._keyboard_rod < self.mode.num_rods):
+            # Outline the selected rod's number label without moving the
+            # draggable place-value marker.
+            x, y, width, height = self.mode.rods[
+                self._keyboard_rod].label.rect
+            cr.save()
+            cr.rectangle(x + 1, y + 1, width - 2, height - 2)
+            cr.set_source_rgb(0, 0, 0)
+            cr.set_line_width(4)
+            cr.stroke_preserve()
+            cr.set_source_rgb(1, 1, 1)
+            cr.set_line_width(2)
+            cr.stroke()
+            cr.restore()
 
     def generate_label(self, sum_only=False):
         ''' The complexity below is to make the label as simple as possible '''
